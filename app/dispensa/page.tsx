@@ -86,7 +86,6 @@ export default function DispensaPage() {
 
   const [asociados, setAsociados] = useState<Asociado[]>([])
   const [stock, setStock] = useState<StockGenetica[]>([])
-  const [recientes, setRecientes] = useState<Dispensa[]>([])
   const [hoy, setHoy] = useState<Dispensa[]>([])
   const [semana, setSemana] = useState<Dispensa[]>([])
 
@@ -120,7 +119,6 @@ export default function DispensaPage() {
     const [
       resultadoAsociados,
       resultadoStock,
-      resultadoRecientes,
       resultadoHoy,
       resultadoSemana,
     ] = await Promise.all([
@@ -141,12 +139,6 @@ export default function DispensaPage() {
       supabase
         .from('vista_dispensas')
         .select('*')
-        .order('created_at', { ascending: false })
-        .limit(12),
-
-      supabase
-        .from('vista_dispensas')
-        .select('*')
         .eq('fecha', fechaHoy),
 
       supabase
@@ -159,7 +151,6 @@ export default function DispensaPage() {
     const primerError =
       resultadoAsociados.error ||
       resultadoStock.error ||
-      resultadoRecientes.error ||
       resultadoHoy.error ||
       resultadoSemana.error
 
@@ -178,7 +169,6 @@ export default function DispensaPage() {
 
     setAsociados((resultadoAsociados.data ?? []) as Asociado[])
     setStock(stockActual)
-    setRecientes((resultadoRecientes.data ?? []) as Dispensa[])
     setHoy((resultadoHoy.data ?? []) as Dispensa[])
     setSemana((resultadoSemana.data ?? []) as Dispensa[])
 
@@ -1233,119 +1223,6 @@ export default function DispensaPage() {
           </div>
         </section>
 
-        <section className="mt-4 overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm">
-          <div className="flex items-end justify-between gap-4 border-b border-zinc-100 px-4 py-3.5 lg:px-5">
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-zinc-400">
-                Actividad reciente
-              </p>
-
-              <h2 className="mt-0.5 text-base font-semibold text-zinc-950">
-                Últimas dispensas
-              </h2>
-            </div>
-
-            <Link
-              href="/dispensa/estadisticas"
-              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
-            >
-              Ver estadísticas →
-            </Link>
-          </div>
-
-          {!recientes.length ? (
-            <div className="px-5 py-8 text-center text-sm text-zinc-500">
-              Todavía no hay dispensas registradas.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[860px] text-left">
-                <thead className="bg-zinc-50 text-[9px] font-bold uppercase tracking-[0.08em] text-zinc-400">
-                  <tr>
-                    <th className="px-4 py-2.5 lg:px-5">Fecha</th>
-                    <th className="px-4 py-2.5 lg:px-5">Asociado</th>
-                    <th className="px-4 py-2.5 lg:px-5">Genética</th>
-                    <th className="px-4 py-2.5 text-right lg:px-5">
-                      Cantidad
-                    </th>
-                    <th className="px-4 py-2.5 text-right lg:px-5">
-                      Aporte
-                    </th>
-                    <th className="px-4 py-2.5 lg:px-5">Medio</th>
-                    <th className="px-4 py-2.5 lg:px-5">Lote</th>
-                  </tr>
-                </thead>
-
-                <tbody className="divide-y divide-zinc-100">
-                  {recientes.map((item) => (
-                    <tr
-                      key={item.dispensa_id}
-                      className="text-sm text-zinc-700"
-                    >
-                      <td className="whitespace-nowrap px-4 py-3 text-xs text-zinc-500 lg:px-5">
-                        {formatearFecha(item.fecha)}
-                      </td>
-
-                      <td className="px-4 py-3 lg:px-5">
-                        <p className="font-semibold text-zinc-950">
-                          {item.asociado}
-                        </p>
-
-                        <p className="mt-0.5 text-[10px] text-zinc-400">
-                          {item.numero_socio
-                            ? `#${item.numero_socio}`
-                            : `#${item.asociado_id}`}
-                        </p>
-                      </td>
-
-                      <td className="px-4 py-3 font-medium text-zinc-900 lg:px-5">
-                        {item.genetica}
-                      </td>
-
-                      <td className="px-4 py-3 text-right font-semibold text-zinc-950 lg:px-5">
-                        {formatearGramos(numero(item.cantidad_g))}
-                      </td>
-
-                      <td className="px-4 py-3 text-right lg:px-5">
-                        {item.aporte_importe ? (
-                          <>
-                            <p className="text-xs font-semibold text-zinc-700">
-                              {formatearAporte(
-                                numero(item.aporte_importe),
-                                item.aporte_moneda === 'USD' ? 'USD' : 'ARS'
-                              )}
-                            </p>
-
-                            {item.aporte_moneda === 'USD' &&
-                              item.aporte_equivalente_ars && (
-                                <p className="mt-0.5 text-[10px] text-zinc-400">
-                                  ≈{' '}
-                                  {formatearPesos(
-                                    numero(item.aporte_equivalente_ars)
-                                  )}
-                                </p>
-                              )}
-                          </>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-
-                      <td className="px-4 py-3 text-xs text-zinc-600 lg:px-5">
-                        {item.medio_pago ?? '—'}
-                      </td>
-
-                      <td className="px-4 py-3 text-xs text-zinc-500 lg:px-5">
-                        {item.lotes ?? '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
         <style jsx global>{`
           .campo-compacto {
             width: 100%;
@@ -1636,16 +1513,6 @@ function formatearAporte(
   }
 
   return formatearPesos(importe)
-}
-
-function formatearFecha(fecha: string | null) {
-  if (!fecha) return '—'
-
-  return new Intl.DateTimeFormat('es-AR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  }).format(new Date(`${fecha}T12:00:00`))
 }
 
 function describirErrorSupabase(

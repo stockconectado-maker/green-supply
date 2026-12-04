@@ -85,7 +85,6 @@ type Datos = {
   existencias: Existencia[] | null
   dispensas: Dispensa[] | null
   dispensasSemana: DispensaSemana[] | null
-  ultimasDispensas: Dispensa[] | null
   capacidades: Capacidad[] | null
   detallesCiclos: CicloDetalle[] | null
   distribucion: GeneticaAsignada[] | null
@@ -101,7 +100,6 @@ const ESTADO_INICIAL: Datos = {
   existencias: null,
   dispensas: null,
   dispensasSemana: null,
-  ultimasDispensas: null,
   capacidades: null,
   detallesCiclos: null,
   distribucion: null,
@@ -126,7 +124,7 @@ export default function DashboardGreenSupply() {
     const finHoy = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + 1)
     const inicioSemana = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 6)
 
-    const [a, s, c, st, d, f, semana, ultimas] = await Promise.all([
+    const [a, s, c, st, d, f, semana] = await Promise.all([
       supabase.from('asociados').select('id,nombre_apellido,estado_asociado,estado_reprocann,vencimiento_reprocann,documentacion'),
       supabase.from('salas').select('id,nombre,tipo,archivada'),
       supabase.from('vista_ciclos_cultivo').select('ciclo_id,sala_id,estado,etapa_actual,fecha_corte_planificada,cantidad_total,semana_floracion').eq('estado', 'Activo'),
@@ -134,7 +132,6 @@ export default function DashboardGreenSupply() {
       supabase.from('vista_dispensas').select('dispensa_id,fecha,created_at,asociado,genetica,cantidad_g').gte('created_at', inicioHoy.toISOString()).lt('created_at', finHoy.toISOString()),
       supabase.from('vista_finanzas_resumen_mensual').select('periodo,ingresos,gastos,saldo,aportes_dispensa').eq('periodo', periodo).maybeSingle(),
       supabase.from('vista_dispensas').select('dispensa_id,fecha,created_at,asociado_id,asociado,genetica,cantidad_g').gte('created_at', inicioSemana.toISOString()).lt('created_at', finHoy.toISOString()),
-      supabase.from('vista_dispensas').select('dispensa_id,fecha,created_at,asociado,genetica,cantidad_g').order('created_at', { ascending: false }).limit(3),
     ])
 
     // Consultas complementarias: si un dato aún no existe en la vista,
@@ -154,7 +151,7 @@ export default function DashboardGreenSupply() {
     if (s.error) avisos.push('Salas no disponible')
     if (c.error) avisos.push('Ciclos no disponible')
     if (st.error) avisos.push('Stock no disponible')
-    if (d.error || semana.error || ultimas.error) avisos.push('Dispensa no disponible')
+    if (d.error || semana.error) avisos.push('Dispensa no disponible')
     if (f.error) avisos.push('Finanzas no disponible')
 
     setDatos({
@@ -164,7 +161,6 @@ export default function DashboardGreenSupply() {
       existencias: st.error ? null : (st.data ?? []) as Existencia[],
       dispensas: d.error ? null : (d.data ?? []) as Dispensa[],
       dispensasSemana: semana.error ? null : (semana.data ?? []) as DispensaSemana[],
-      ultimasDispensas: ultimas.error ? null : (ultimas.data ?? []) as Dispensa[],
       capacidades: capacidadesResp.error ? null : (capacidadesResp.data ?? []) as Capacidad[],
       detallesCiclos: detallesResp === null ? [] : detallesResp.error ? null : (detallesResp.data ?? []) as CicloDetalle[],
       distribucion: distribucionResp === null ? [] : distribucionResp.error ? null : (distribucionResp.data ?? []) as GeneticaAsignada[],
@@ -328,30 +324,6 @@ export default function DashboardGreenSupply() {
               <DatoActividad titulo="Volumen" valor={dispensasSemanaGramos === null ? '—' : gramos(dispensasSemanaGramos)} detalle="dispensados" />
               <DatoActividad titulo="Asociados" valor={asociadosAtendidosSemana === null ? '—' : entero(asociadosAtendidosSemana)} detalle="atendidos" />
             </div>
-            <div className="mt-5 flex items-center justify-between gap-3">
-              <h3 className="text-[10px] font-bold uppercase tracking-[.08em] text-zinc-400">Últimas dispensas</h3>
-              <Link href="/dispensa" className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-900">Nueva dispensa →</Link>
-            </div>
-            {datos.ultimasDispensas === null ? (
-              <Vacio texto="No se pudo consultar la actividad reciente." />
-            ) : datos.ultimasDispensas.length === 0 ? (
-              <div className="mt-3 rounded-xl border border-zinc-100 px-3.5 py-5">
-                <p className="text-xs font-semibold text-zinc-700">Todavía no hay dispensas registradas.</p>
-                <p className="mt-1 text-[11px] text-zinc-500">Los movimientos aparecerán aquí automáticamente.</p>
-              </div>
-            ) : (
-              <div className="mt-2 divide-y divide-zinc-100">
-                {datos.ultimasDispensas.map(d => (
-                  <div key={d.dispensa_id} className="flex items-center justify-between gap-3 py-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-zinc-900">{d.genetica}</p>
-                      <p className="mt-0.5 truncate text-[11px] text-zinc-500">{d.asociado} · {fechaHora(d.created_at)}</p>
-                    </div>
-                    <strong className="shrink-0 text-xs font-semibold tabular-nums text-zinc-800">{gramos(numero(d.cantidad_g))}</strong>
-                  </div>
-                ))}
-              </div>
-            )}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-3 text-[11px] text-zinc-500">
               <span>{asociadosActivos === null ? 'Asociados activos: —' : `${entero(asociadosActivos.length)} asociados activos`}</span>
               <Link href="/asociados" className="font-semibold text-emerald-700 hover:text-emerald-900">Ver asociados →</Link>
@@ -489,7 +461,6 @@ function pesos(v: number): string { return new Intl.NumberFormat('es-AR', { styl
 function entero(v: number): string { return new Intl.NumberFormat('es-AR', { maximumFractionDigits: 0 }).format(v) }
 function gramos(v: number): string { return `${new Intl.NumberFormat('es-AR', { maximumFractionDigits: 2 }).format(v)} g` }
 function fechaCorta(d: string | null): string { return d ? new Intl.DateTimeFormat('es-AR', {day:'2-digit', month:'2-digit'}).format(new Date(`${d}T12:00:00`)) : 'Sin definir' }
-function fechaHora(v: string): string { return new Intl.DateTimeFormat('es-AR', {day:'2-digit', month:'2-digit'}).format(new Date(v)) }
 function DatoActividad({ titulo, valor, detalle }: { titulo: string; valor: string; detalle: string }) {
   return <div className="min-w-0 px-2.5 first:pl-3.5 last:pr-3.5"><p className="text-[9px] text-zinc-500">{titulo}</p><p className="mt-1 break-words text-sm font-semibold tabular-nums text-zinc-950">{valor}</p><p className="mt-0.5 text-[10px] text-zinc-400">{detalle}</p></div>
 }
