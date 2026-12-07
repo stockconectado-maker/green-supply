@@ -70,6 +70,27 @@ type CicloDetalle = {
 }
 type DispensaSemana = Dispensa & { asociado_id: number }
 
+type ProduccionAbierta = {
+  produccion_id: number
+  sala_id: number
+  ciclo_id: number
+  genetica: string
+  estado: string
+  peso_seco_g: number | string | null
+}
+
+type PagoProgramado = {
+  id: number
+  concepto: string
+  proveedor: string | null
+  importe: number | string
+  moneda: 'ARS' | 'USD'
+  fecha_vencimiento: string
+  estado: 'Pendiente'
+}
+
+type EstadoCalendario = 'cargando' | 'habilitado' | 'sin_permiso' | 'no_disponible' 
+
 type FinanzasMes = {
   periodo: string
   ingresos: number | string
@@ -91,6 +112,9 @@ type Datos = {
   catalogoGeneticas: GeneticaCatalogo[] | null
   planesRiego: PlanRiego[] | null
   finanzas: FinanzasMes | null | undefined
+  produccionesAbiertas: ProduccionAbierta[] | null
+  pagosProgramados: PagoProgramado[] | null
+  pagosEstado: EstadoCalendario
 }
 
 const ESTADO_INICIAL: Datos = {
@@ -106,6 +130,9 @@ const ESTADO_INICIAL: Datos = {
   catalogoGeneticas: null,
   planesRiego: null,
   finanzas: undefined,
+  produccionesAbiertas: null,
+  pagosProgramados: null,
+  pagosEstado: 'cargando',
 }
 
 // Dashboard de Inicio: conserva el diseño existente y muestra actividad y cultivo enriquecido.
@@ -124,7 +151,28 @@ export default function DashboardGreenSupply() {
     const finHoy = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + 1)
     const inicioSemana = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 6)
 
-    const [a, s, c, st, d, f, semana] = await Promise.all([
+    // El resumen de pagos respeta la autorización que ya utiliza Calendario.
+    // Un error de pagos no bloquea el resto de Inicio.
+    const consultarPagos = (async (): Promise<{
+      estado: EstadoCalendario
+      pagos: PagoProgramado[] | null
+    }> => {
+      const permiso = await supabase.rpc('puede_gestionar_pagos_programados')
+      if (permiso.error) return { estado: 'no_disponible', pagos: null }
+      if (!permiso.data) return { estado: 'sin_permiso', pagos: null }
+
+      const consulta = await supabase
+        .from('pagos_programados')
+        .select('id,concepto,proveedor,importe,moneda,fecha_vencimiento,estado')
+        .eq('estado', 'Pendiente')
+        .order('fecha_vencimiento', { ascending: true })
+        .limit(1000)
+
+      if (consulta.error) return { estado: 'no_disponible', pagos: null }
+      return { estado: 'habilitado', pagos: (consulta.data ?? []) as PagoProgramado[] }
+    })()
+
+    const [a, s, c, st, d, f, semana, p, agenda] = await Promise.all([
       supabase.from('asociados').select('id,nombre_apellido,estado_asociado,estado_reprocann,vencimiento_reprocann,documentacion'),
       supabase.from('salas').select('id,nombre,tipo,archivada'),
       supabase.from('vista_ciclos_cultivo').select('ciclo_id,sala_id,estado,etapa_actual,fecha_corte_planificada,cantidad_total,semana_floracion').eq('estado', 'Activo'),
@@ -132,6 +180,10 @@ export default function DashboardGreenSupply() {
       supabase.from('vista_dispensas').select('dispensa_id,fecha,created_at,asociado,genetica,cantidad_g').gte('created_at', inicioHoy.toISOString()).lt('created_at', finHoy.toISOString()),
       supabase.from('vista_finanzas_resumen_mensual').select('periodo,ingresos,gastos,saldo,aportes_dispensa').eq('periodo', periodo).maybeSingle(),
       supabase.from('vista_dispensas').select('dispensa_id,fecha,created_at,asociado_id,asociado,genetica,cantidad_g').gte('created_at', inicioSemana.toISOString()).lt('created_at', finHoy.toISOString()),
+      supabase.from('vista_producciones_ciclo')
+        .select('produccion_id,sala_id,ciclo_id,genetica,estado,peso_seco_g')
+        .neq('estado', 'Cerrada'),
+      consultarPagos,
     ])
 
     // Consultas complementarias: si un dato aún no existe en la vista,
@@ -153,6 +205,7 @@ export default function DashboardGreenSupply() {
     if (st.error) avisos.push('Stock no disponible')
     if (d.error || semana.error) avisos.push('Dispensa no disponible')
     if (f.error) avisos.push('Finanzas no disponible')
+    if (p.error) avisos.push('Detalle de producción no disponible')
 
     setDatos({
       asociados: a.error ? null : (a.data ?? []) as Asociado[],
@@ -167,6 +220,9 @@ export default function DashboardGreenSupply() {
       catalogoGeneticas: catalogoResp === null ? [] : catalogoResp.error ? null : (catalogoResp.data ?? []) as GeneticaCatalogo[],
       planesRiego: planesResp === null ? [] : planesResp.error ? null : (planesResp.data ?? []) as PlanRiego[],
       finanzas: f.error ? undefined : ((f.data ?? null) as FinanzasMes | null),
+      produccionesAbiertas: p.error ? null : (p.data ?? []) as ProduccionAbierta[],
+      pagosProgramados: agenda.pagos,
+      pagosEstado: agenda.estado,
     })
     setErrores(avisos)
     setCargando(false)
@@ -219,6 +275,29 @@ export default function DashboardGreenSupply() {
         ) ?? null
       : null
 
+  // Salas de floración, salas con un ciclo activo o con trabajo de producción
+  // aún abierto. La tarjeta es un acceso a la MISMA función de Producción.
+  const salasProduccion = (datos.salas ?? [])
+    .filter(sala => !sala.archivada)
+    .filter(sala => {
+      const tienePendiente = datos.produccionesAbiertas?.some(p => p.sala_id === sala.id) ?? false
+      const tieneCiclo = datos.ciclos?.some(c => c.sala_id === sala.id) ?? false
+      const esFloracion = /floraci[oó]n|producci[oó]n/i.test(sala.tipo ?? '')
+      return tienePendiente || tieneCiclo || esFloracion
+    })
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es-AR', { numeric: true }))
+
+  const hoyAgenda = fechaHoyLocal()
+  const limiteAgenda = sumarDiasCalendario(hoyAgenda, 7)
+  const pagosPendientes = datos.pagosProgramados ?? []
+  const pagosVencidos = pagosPendientes.filter(p => p.fecha_vencimiento < hoyAgenda)
+  const pagosSemana = pagosPendientes.filter(p => p.fecha_vencimiento >= hoyAgenda && p.fecha_vencimiento <= limiteAgenda)
+  const pagosFuturos = pagosPendientes.filter(p => p.fecha_vencimiento >= hoyAgenda)
+  const pagosDestacados = [...pagosVencidos.slice(0, 2), ...pagosFuturos.slice(0, 3)]
+  const pagosMes = pagosPendientes.filter(p => p.fecha_vencimiento.startsWith(hoyAgenda.slice(0, 7)))
+  const pagosMesArs = pagosMes.filter(p => p.moneda === 'ARS').reduce((total, p) => total + numero(p.importe), 0)
+  const pagosMesUsd = pagosMes.filter(p => p.moneda === 'USD').reduce((total, p) => total + numero(p.importe), 0)
+
   return (
     <main className="min-h-screen bg-[#f5f6f7]">
       <div className="mx-auto max-w-[1500px] px-5 py-6 lg:px-7">
@@ -226,9 +305,11 @@ export default function DashboardGreenSupply() {
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-700">Green Supply</p>
             <h1 className="mt-1 text-3xl font-semibold tracking-tight text-zinc-950">Inicio</h1>
-            <p className="mt-1 text-sm text-zinc-500">Panorama operativo del club, actualizado desde los módulos.</p>
+            <p className="mt-1 text-sm text-zinc-500">Producción, vencimientos y actividad del club en un mismo lugar.</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Link href="#produccion-rapida" className="rounded-xl bg-emerald-700 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-800">Cargar peso seco</Link>
+            <Link href="/finanzas/calendario" className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-800 shadow-sm hover:bg-emerald-100">Calendario de pagos</Link>
             <Link href="/asociados/nuevo" className="rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-xs font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50">+ Asociado</Link>
             <Link href="/dispensa" className="rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-xs font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50">Ir a Dispensa</Link>
             <Link href="/stock" className="rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-xs font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50">Ir a Stock</Link>
@@ -316,6 +397,120 @@ export default function DashboardGreenSupply() {
           />
         </section>
 
+        {/* Accesos de trabajo prioritario: peso seco y vencimientos. */}
+        <div className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(310px,.75fr)]">
+          <section id="produccion-rapida" className="scroll-mt-6 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm lg:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-emerald-700">Acceso directo</p>
+                <h2 className="mt-1 text-lg font-semibold tracking-tight text-zinc-950">Producción · peso seco</h2>
+                <p className="mt-1 text-xs leading-5 text-zinc-500">Abrí la carga de manicurado de cada sala en un clic, sin pasar por la ficha completa.</p>
+              </div>
+              <Link href="/cultivo" className="text-xs font-semibold text-emerald-700 hover:text-emerald-900">Todas las salas →</Link>
+            </div>
+
+            {cargando ? (
+              <p className="mt-4 text-sm text-zinc-400">Buscando salas…</p>
+            ) : datos.salas === null ? (
+              <Vacio texto="No se pudieron consultar las salas." />
+            ) : salasProduccion.length === 0 ? (
+              <Vacio texto="No se encontraron salas de producción. Podés revisarlas desde Cultivo." />
+            ) : (
+              <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                {salasProduccion.map(sala => {
+                  const ciclo = datos.ciclos?.find(c => c.sala_id === sala.id)
+                  const abiertas = datos.produccionesAbiertas?.filter(p => p.sala_id === sala.id)
+                  const cargadas = abiertas?.filter(p => numero(p.peso_seco_g) > 0).length ?? 0
+                  return (
+                    <Link
+                      key={sala.id}
+                      href={`/cultivo/salas/${sala.id}/carga-produccion`}
+                      className="group flex flex-col justify-between gap-3 rounded-xl border border-zinc-200 bg-[#fafbfa] p-3.5 transition hover:border-emerald-300 hover:bg-emerald-50/40"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-zinc-950">{sala.nombre}</p>
+                          <p className="mt-1 text-[11px] text-zinc-500">
+                            {abiertas === undefined
+                              ? 'Estado de producción no disponible'
+                              : abiertas.length
+                                ? `${abiertas.length} genética${abiertas.length === 1 ? '' : 's'} abierta${abiertas.length === 1 ? '' : 's'}${cargadas ? ` · ${cargadas} con peso cargado` : ''}`
+                                : ciclo ? `Ciclo en ${ciclo.etapa_actual.toLowerCase()}` : 'Sin producción abierta'}
+                          </p>
+                        </div>
+                        {Boolean(abiertas?.length) && <span className="shrink-0 rounded-full bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800">En proceso</span>}
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 group-hover:text-emerald-900">
+                        Cargar peso seco <span aria-hidden="true">→</span>
+                      </span>
+                    </Link>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm lg:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-zinc-400">Próximas obligaciones</p>
+                <h2 className="mt-1 text-lg font-semibold tracking-tight text-zinc-950">Calendario de pagos</h2>
+                <p className="mt-1 text-xs text-zinc-500">Vencimientos, no gastos realizados.</p>
+              </div>
+              <Link href="/finanzas/calendario" className="text-xs font-semibold text-emerald-700 hover:text-emerald-900">Abrir →</Link>
+            </div>
+
+            {datos.pagosEstado === 'cargando' ? (
+              <p className="mt-4 text-sm text-zinc-400">Consultando obligaciones…</p>
+            ) : datos.pagosEstado === 'sin_permiso' ? (
+              <Vacio texto="El calendario está disponible solo para administradores de Finanzas autorizados." />
+            ) : datos.pagosEstado === 'no_disponible' ? (
+              <Vacio texto="No se pudo consultar el calendario. Revisá su configuración o abrilo desde Finanzas." />
+            ) : (
+              <>
+                <div className="mt-4 grid grid-cols-2 gap-2">
+                  <div className="rounded-xl bg-zinc-50 px-3 py-3">
+                    <p className="text-[10px] font-medium text-zinc-500">Vencidos</p>
+                    <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-950">{entero(pagosVencidos.length)}</p>
+                  </div>
+                  <div className="rounded-xl bg-zinc-50 px-3 py-3">
+                    <p className="text-[10px] font-medium text-zinc-500">Próximos 7 días</p>
+                    <p className="mt-1 text-xl font-semibold tabular-nums text-zinc-950">{entero(pagosSemana.length)}</p>
+                  </div>
+                </div>
+                {pagosMes.length > 0 && (
+                  <p className="mt-2 text-[11px] leading-5 text-zinc-500">
+                    Pendiente este mes: <strong className="font-semibold text-zinc-800">{pagosMesArs ? pesos(pagosMesArs) : '—'}</strong>
+                    {pagosMesUsd > 0 && <span> · <strong className="font-semibold text-zinc-800">{dolares(pagosMesUsd)}</strong></span>}
+                  </p>
+                )}
+                {pagosDestacados.length === 0 ? (
+                  <p className="mt-4 rounded-lg bg-zinc-50 px-3 py-4 text-xs text-zinc-500">No hay pagos pendientes registrados.</p>
+                ) : (
+                  <div className="mt-3 divide-y divide-zinc-100">
+                    {pagosDestacados.map(pago => {
+                      const vencido = pago.fecha_vencimiento < hoyAgenda
+                      return (
+                        <div key={pago.id} className="flex items-start justify-between gap-2 py-2.5">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-zinc-800" title={pago.concepto}>{pago.concepto}</p>
+                            <p className="mt-0.5 text-[10px] text-zinc-500">
+                              {fechaCorta(pago.fecha_vencimiento)}
+                              {vencido ? ' · Vencido' : pago.fecha_vencimiento === hoyAgenda ? ' · Hoy' : ''}
+                            </p>
+                          </div>
+                          <strong className="shrink-0 text-right text-xs font-semibold tabular-nums text-zinc-900">{pago.moneda === 'USD' ? dolares(numero(pago.importe)) : pesos(numero(pago.importe))}</strong>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                <Link href="/finanzas/calendario" className="mt-3 inline-block text-xs font-semibold text-emerald-700 hover:text-emerald-900">Gestionar vencimientos →</Link>
+              </>
+            )}
+          </section>
+        </div>
+
         <div className="mt-4 grid items-start gap-4 xl:grid-cols-[.8fr_1.2fr]">
           <section className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm lg:p-5">
             <Titulo titulo="Actividad del club" subtitulo="Dispensas y movimientos recientes." href="/dispensa/estadisticas" textoLink="Ver actividad →" />
@@ -390,7 +585,8 @@ export default function DashboardGreenSupply() {
                         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-zinc-500">
                           {detalle?.meta_produccion_g != null && numero(detalle.meta_produccion_g) > 0 && <span>Objetivo: <strong className="font-semibold text-zinc-800">{gramos(numero(detalle.meta_produccion_g))}</strong></span>}
                           {riegoRegistrado !== null && <span>Riego: <strong className="font-semibold text-zinc-700">{riegoRegistrado ? 'plan registrado' : 'sin plan registrado'}</strong></span>}
-                          <Link href={`/cultivo/salas/${ciclo.sala_id}`} className="ml-auto font-semibold text-emerald-700 hover:text-emerald-900">Abrir sala →</Link>
+                          <Link href={`/cultivo/salas/${ciclo.sala_id}`} className="font-semibold text-zinc-600 hover:text-zinc-900">Ver sala →</Link>
+                          <Link href={`/cultivo/salas/${ciclo.sala_id}/carga-produccion`} className="ml-auto font-semibold text-emerald-700 hover:text-emerald-900">Cargar peso seco →</Link>
                         </div>
                       </article>
                     )
@@ -463,4 +659,16 @@ function gramos(v: number): string { return `${new Intl.NumberFormat('es-AR', { 
 function fechaCorta(d: string | null): string { return d ? new Intl.DateTimeFormat('es-AR', {day:'2-digit', month:'2-digit'}).format(new Date(`${d}T12:00:00`)) : 'Sin definir' }
 function DatoActividad({ titulo, valor, detalle }: { titulo: string; valor: string; detalle: string }) {
   return <div className="min-w-0 px-2.5 first:pl-3.5 last:pr-3.5"><p className="text-[9px] text-zinc-500">{titulo}</p><p className="mt-1 break-words text-sm font-semibold tabular-nums text-zinc-950">{valor}</p><p className="mt-0.5 text-[10px] text-zinc-400">{detalle}</p></div>
+}
+function fechaHoyLocal(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+function sumarDiasCalendario(fecha: string, dias: number): string {
+  const [anio, mes, dia] = fecha.split('-').map(Number)
+  const d = new Date(anio, mes - 1, dia + dias)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+function dolares(importe: number): string {
+  return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(importe)
 }
