@@ -1834,6 +1834,18 @@ export default function FinanzasPage() {
 
             <Link
 
+              href="/finanzas/calendario"
+
+              className="rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-xs font-semibold text-zinc-700 shadow-sm transition hover:bg-zinc-50"
+
+            >
+
+              Calendario de pagos
+
+            </Link>
+
+            <Link
+
               href="/finanzas/caja"
 
               className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 shadow-sm transition hover:bg-emerald-100"
